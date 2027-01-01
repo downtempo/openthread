@@ -1354,7 +1354,12 @@ void RoutingManager::OnLinkPrefixManager::GenerateLocalPrefix(void)
     // We ensure that the local prefix did change, since not all the
     // bytes in Extended PAN ID are used in derivation of the local prefix.
 
-    VerifyOrExit(mLocalPrefix != oldLocalPrefix);
+    if (mLocalPrefix == oldLocalPrefix)
+    {
+        // Reinitializing the infrastructure interface can reload the current prefix as old.
+        mOldLocalPrefixes.RemoveMatching(mLocalPrefix);
+        ExitNow();
+    }
 
     LogNote("Local on-link prefix: %s", mLocalPrefix.ToString().AsCString());
 

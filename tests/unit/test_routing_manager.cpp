@@ -54,6 +54,7 @@ namespace ot {
            (sNow / 1000) % 60, sNow % 1000 OT_REST_ARGS(__VA_ARGS__))
 
 static constexpr uint32_t kInfraIfIndex              = 1;
+static uint32_t           sExpectedInfraIfIndex      = kInfraIfIndex;
 static const char         kInfraIfAddress[]          = "fe80::1";
 static const uint8_t      kInfraIfLinkLayerAddress[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
 
@@ -293,7 +294,7 @@ uint32_t otPlatAlarmMilliGetNow(void) { return sNow; }
 bool otPlatInfraIfHasAddress(otInstance *aInstance, uint32_t aInfraIfIndex, const otIp6Address *aAddress)
 {
     VerifyOrQuit(aInstance == sInstance);
-    VerifyOrQuit(aInfraIfIndex == kInfraIfIndex);
+    VerifyOrQuit(aInfraIfIndex == sExpectedInfraIfIndex);
 
     return AsCoreType(aAddress) == sInfraIfAddress;
 }
@@ -303,7 +304,7 @@ otError otPlatGetInfraIfLinkLayerAddress(otInstance                    *aInstanc
                                          otPlatInfraIfLinkLayerAddress *aInfraIfLinkLayerAddress)
 {
     VerifyOrQuit(aInstance == sInstance);
-    VerifyOrQuit(aIfIndex == kInfraIfIndex);
+    VerifyOrQuit(aIfIndex == sExpectedInfraIfIndex);
 
     aInfraIfLinkLayerAddress->mLength = sizeof(kInfraIfLinkLayerAddress);
     memcpy(aInfraIfLinkLayerAddress->mAddress, kInfraIfLinkLayerAddress, sizeof(kInfraIfLinkLayerAddress));
@@ -324,7 +325,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance         *aInstance,
         aBufferLength);
 
     VerifyOrQuit(aInstance == sInstance);
-    VerifyOrQuit(aInfraIfIndex == kInfraIfIndex);
+    VerifyOrQuit(aInfraIfIndex == sExpectedInfraIfIndex);
 
     packet.Init(aBuffer, aBufferLength);
 
@@ -341,7 +342,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance         *aInstance,
         ValidateLinkLayerAddrOption(
             *reinterpret_cast<const Ip6::Nd::Option *>(aBuffer + sizeof(Ip6::Nd::RouterSolicitHeader)));
         sRsEmitted = true;
-        otPlatInfraIfRecvIcmp6Nd(sInstance, kInfraIfIndex, &sInfraIfAddress, aBuffer, aBufferLength);
+        otPlatInfraIfRecvIcmp6Nd(sInstance, aInfraIfIndex, &sInfraIfAddress, aBuffer, aBufferLength);
         break;
 
     case Ip6::Icmp6Header::kTypeRouterAdvert:
@@ -351,7 +352,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance         *aInstance,
         // Intentionally modify the checksum field in RA Header
         // before passing it back to the OT stack.
         header->SetChecksum(0x1234);
-        otPlatInfraIfRecvIcmp6Nd(sInstance, kInfraIfIndex, &sInfraIfAddress, aBuffer, aBufferLength);
+        otPlatInfraIfRecvIcmp6Nd(sInstance, aInfraIfIndex, &sInfraIfAddress, aBuffer, aBufferLength);
         break;
 
     case Ip6::Icmp6Header::kTypeNeighborSolicit:
@@ -1467,6 +1468,8 @@ void VerifyFavoredOnLinkPrefix(const Ip6::Prefix &aPrefix)
 void InitTest(bool aEnablBorderRouting = false, bool aResetInstance = false)
 {
     uint32_t delay = 10000;
+
+    sExpectedInfraIfIndex = kInfraIfIndex;
 
     //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     // Initialize OT instance.
@@ -4173,6 +4176,43 @@ void TestExtPanIdChange(void)
     FinalizeTest();
 }
 
+void TestInfraIfSwitchOnLinkPrefix(void)
+{
+    Log("TestInfraIfSwitchOnLinkPrefix");
+    InitTest();
+    SuccessOrQuit(sInstance->Get<BorderRouter::RoutingManager>().SetEnabled(true));
+
+    sExpectedPio = kPioAdvertisingLocalOnLink;
+    sRaValidated = false;
+    AdvanceTime(30000);
+    VerifyOrQuit(sRaValidated);
+
+    sExpectedPio = kPioDeprecatingLocalOnLink;
+    sRaValidated = false;
+    SuccessOrQuit(otBorderRoutingInit(sInstance, kInfraIfIndex + 1, false));
+    VerifyOrQuit(sRaValidated);
+    sExpectedInfraIfIndex = kInfraIfIndex + 1;
+    sExpectedPio          = kPioAdvertisingLocalOnLink;
+    sRaValidated          = false;
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, sExpectedInfraIfIndex, true));
+    AdvanceTime(30000);
+    VerifyOrQuit(sRaValidated);
+    VerifyOrQuit(sDeprecatingPrefixes.IsEmpty());
+
+    sExpectedPio = kPioDeprecatingLocalOnLink;
+    sRaValidated = false;
+    SuccessOrQuit(otBorderRoutingInit(sInstance, kInfraIfIndex, false));
+    VerifyOrQuit(sRaValidated);
+    sExpectedInfraIfIndex = kInfraIfIndex;
+    sExpectedPio          = kPioAdvertisingLocalOnLink;
+    sRaValidated          = false;
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, sExpectedInfraIfIndex, true));
+    AdvanceTime(30000);
+    VerifyOrQuit(sRaValidated);
+    VerifyOrQuit(sDeprecatingPrefixes.IsEmpty());
+    FinalizeTest();
+}
+
 void TestOldOnLinkPrefixAdvertisedOnLink(void)
 {
     static const otExtendedPanId kExtPanId1 = {{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}};
@@ -6657,6 +6697,7 @@ int main(void)
     ot::TestUnadvertisedLocalOnLinkPrefix();
     ot::TestOnLinkPrefixValidLifetimeUpdate();
     ot::TestExtPanIdChange();
+    ot::TestInfraIfSwitchOnLinkPrefix();
     ot::TestOldOnLinkPrefixAdvertisedOnLink();
     ot::TestConflictingPrefix();
     ot::TestPrefixStaleTime();
